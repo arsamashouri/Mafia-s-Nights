@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Zodiac Mafia God</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 20px auto; padding: 14px; background: #0f172a; color: #f8fafc; }
+    button, input, select { font-size: 15px; padding: 8px 10px; border-radius: 8px; border: 1px solid #334155; background: #1e293b; color: #f8fafc; }
+    button { cursor: pointer; font-weight: 600; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+    .card { border: 1px solid #334155; border-radius: 10px; padding: 12px; margin: 12px 0; background: #111827; }
+    .wake { border-color: #f59e0b; }
+    ul { padding-left: 18px; }
+    li { margin: 6px 0; }
+  </style>
+</head>
+<body>
+  <div class="row" style="justify-content:space-between;align-items:center">
+    <h1 style="margin:0;font-size:22px">Zodiac Mafia God</h1>
+    <button id="audioBtn">Enable Audio</button>
+  </div>
+
+  <div class="row">
+    <input id="namesInput" style="flex:1;min-width:220px" value="Ava, Liam, Mia, Noah, Zoe, Ethan, Maya" />
+    <button id="dealBtn">Deal Roles</button>
+  </div>
+
+  <div id="app"></div>
+
+<script>
+const ROLES = {
+  VILLAGER: { label: 'Villager', team: 'TOWN', freq: 220, tip: 'Vote by day.' },
+  MAFIA: { label: 'Mafia', team: 'MAFIA', freq: 311.13, tip: 'Pick a kill target at night.' },
+  DOCTOR: { label: 'Doctor', team: 'TOWN', freq: 392, tip: 'Protect one player at night.' },
+  DETECTIVE: { label: 'Detective', team: 'TOWN', freq: 440, tip: 'Check alignment at night.' },
+  ZODIAC: { label: 'Zodiac', team: 'SOLO', freq: 554.37, tip: 'One night kill, then marks/silences.' }
+};
+const ORDER = ['MAFIA', 'DOCTOR', 'DETECTIVE', 'ZODIAC'];
+
+let audioCtx = null, audioOn = false, reveal = false, seatId = '';
+let state = null;
+
+function unlockAudio() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!audioCtx) audioCtx = new Ctx();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+  audioOn = true;
+  document.getElementById('audioBtn').textContent = 'Audio Active';
+}
+function tone(freq, delay, dur, type='triangle') {
+  if (!audioCtx) return;
+  const t0 = audioCtx.currentTime + delay;
+  const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+  osc.type = type; osc.frequency.setValueAtTime(freq, t0);
+  g.gain.setValueAtTime(0.001, t0);
+  g.gain.exponentialRampToValueAtTime(0.2, t0 + 0.03);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  osc.connect(g).connect(audioCtx.destination);
+  osc.start(t0); osc.stop(t0 + dur + 0.03);
+}
+function cueWake(role) {
+  if (!audioOn) return;
+  const f = ROLES[role].freq;
+  tone(f, 0, 0.25, 'triangle'); tone(f*1.25, 0.2, 0.28, 'triangle'); tone(f*1.5, 0.42, 0.4, 'sine');
+}
+function cueSleep() {
+  if (!audioOn) return;
+  tone(392, 0, 0.22, 'sine'); tone(261.63, 0.2, 0.42, 'sine');
+}
+function speak(text) {
+  if (!audioOn || !('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.rate = 0.95; u.pitch = 0.9;
+  speechSynthesis.speak(u);
+}
+
+function deal() {
+  const names = document.getElementById('namesInput').value.split(',').map(s=>s.trim()).filter(Boolean);
+  if (names.length < 4) return alert('Enter at least 4 players.');
+  const mafiaN = Math.max(1, Math.floor(names.length / 3));
+  const pool = [];
+  for (let i=0;i<mafiaN;i++) pool.push('MAFIA');
+  if (names.length >= 5) pool.push('DOCTOR');
+  if (names.length >= 6) pool.push('DETECTIVE');
+  if (names.length >= 5) pool.push('ZODIAC');
+  while (pool.length < names.length) pool.push('VILLAGER');
+  for (let i=pool.length-1;i>0;i--) { const j=Math.floor(Math.random()*(i+1)); [pool[i],pool[j]]=[pool[j],pool[i]]; }
+
+  state = {
+    phase: 'DAY', day: 1, step: 0, zodiacKills: 1, actions: {}, notes: {},
+    announcement: 'Roles dealt. Pass/select your phone seat, then start Night 1.',
+    players: names.map((name,i)=>({ id:'p'+i, name, role:pool[i], alive:true, silencedDay:0 }))
+  };
+  seatId = state.players[0].id;
+  reveal = false;
+  speak(state.announcement);
+  render();
+}
+
+function startNight() {
+  state.phase = 'NIGHT'; state.step = 0; state.actions = {};
+  render();
+  const me = state.players.find(p=>p.id===seatId);
+  const role = ORDER[state.step];
+  if (me && me.alive && me.role === role) cueWake(role); else cueSleep();
+}
+
+function nextStep() {
+  if (state.step + 1 < ORDER.length) {
+    state.step++;
+    render();
+    const me = state.players.find(p=>p.id===seatId);
+    const role = ORDER[state.step];
+    if (me && me.alive && me.role === role) cueWake(role); else cueSleep();
+    return;
+  }
+  const a = state.actions, deaths = [];
+  if (a.DETECTIVE) {
+    const t = state.players.find(p=>p.id===a.DETECTIVE);
+    const det = state.players.find(p=>p.role==='DETECTIVE' && p.alive);
+    if (t && det) state.notes[det.id] = `${t.name} is ${t.role==='MAFIA'||t.role==='ZODIAC' ? 'SUSPICIOUS' : 'CLEAR'}.`;
+  }
+  const canKill = state.zodiacKills > 0 && a.ZODIAC;
+  state.players = state.players.map(p => {
+    if (!p.alive) return p;
+    const prot = a.DOCTOR === p.id;
+    const hit = (a.MAFIA === p.id && !prot) || (canKill && a.ZODIAC === p.id && !prot);
+    if (hit) { deaths.push(p.name); return { ...p, alive:false }; }
+    const silencedDay = (!canKill && a.ZODIAC === p.id) ? state.day : p.silencedDay;
+    return { ...p, silencedDay };
+  });
+  if (canKill) state.zodiacKills--;
+  const silenced = state.players.filter(p=>p.alive && p.silencedDay===state.day).map(p=>p.name);
+  state.announcement = `Day ${state.day}. ` +
+    (deaths.length ? `${deaths.join(' and ')} died last night.` : 'Nobody died last night.') +
+    (silenced.length ? ` Zodiac silenced ${silenced.join(' and ')}.` : '');
+  state.day++;
+  state.phase = 'DAY';
+  speak(state.announcement);
+  render();
+}
+
+function render() {
+  const el = document.getElementById('app');
+  if (!state) { el.innerHTML = '<div class="card">Tap Deal Roles to begin.</div>'; return; }
+  const me = state.players.find(p=>p.id===seatId);
+  const role = state.phase === 'NIGHT' ? ORDER[state.step] : null;
+  const myTurn = state.phase === 'NIGHT' && me && me.alive && me.role === role;
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div><strong>${state.phase}</strong> · Day ${state.day}${role ? ` · Waking: <b>${ROLES[role].label}</b>` : ''}</div>
+        <select id="seatSelect">
+          ${state.players.map(p=>`<option value="${p.id}" ${p.id===seatId?'selected':''}>${p.name}</option>`).join('')}
+        </select>
+      </div>
+      <p>${state.announcement}</p>
+      <button id="revealBtn">${reveal ? 'Hide Role' : 'Peek My Role'}</button>
+      ${reveal && me ? `<span style="margin-left:8px"><b>${ROLES[me.role].label}</b> — ${ROLES[me.role].tip}</span>` : ''}
+      ${me && state.notes[me.id] ? `<div style="margin-top:6px;color:#93c5fd">Vision: ${state.notes[me.id]}</div>` : ''}
+    </div>
+    ${myTurn ? `<div class="card wake"><h3>Your Turn: ${ROLES[role].label}</h3><div class="row">
+      ${state.players.filter(p=>p.alive).map(p=>`<button onclick="act('${role}','${p.id}')">Target ${p.name}</button>`).join('')}
+    </div></div>` : ''}
+    <div class="row">
+      ${state.phase==='DAY' ? `<button onclick="startNight()">Start Night</button>` : `<button onclick="nextStep()">${state.step+1<ORDER.length?'Next Role':'Resolve Dawn & Speak'}</button>`}
+    </div>
+    <div class="card"><h3>Players</h3><ul>
+      ${state.players.map(p=>`<li>${p.name} — ${p.alive?'Alive':'Dead'}${p.silencedDay===state.day-1?' [Silenced]':''} ${state.phase==='DAY'&&p.alive?`<button onclick="voteOut('${p.id}')">Vote Out</button>`:''}</li>`).join('')}
+    </ul></div>`;
+
+  document.getElementById('seatSelect').onchange = e => { seatId = e.target.value; reveal = false; render(); };
+  document.getElementById('revealBtn').onclick = () => { reveal = !reveal; render(); };
+}
+window.act = (role, id) => { state.actions[role] = id; render(); };
+window.voteOut = id => {
+  const p = state.players.find(x=>x.id===id); if (!p) return;
+  p.alive = false;
+  state.announcement = `${p.name} was voted out.`;
+  speak(state.announcement);
+  render();
+};
+document.getElementById('audioBtn').onclick = () => { unlockAudio(); speak('Audio enabled.'); };
+document.getElementById('dealBtn').onclick = deal;
+</script>
+</body>
+</html>
